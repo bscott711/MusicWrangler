@@ -478,6 +478,23 @@ def changed_paths(old: dict, new: dict) -> list[str]:
     return [path for path in diff_paths(old, new) if path != "updatedAt"]
 
 
+def without_filled_nulls(sent, stored):
+    """`stored` without the empty fields Yoto adds to what was sent.
+
+    Yoto stores a new chapter or track with fields such as `ambient: null`
+    that the request left out; those are not differences.
+    """
+    if isinstance(sent, dict) and isinstance(stored, dict):
+        return {
+            key: without_filled_nulls(sent.get(key), value)
+            for key, value in stored.items()
+            if key in sent or value is not None
+        }
+    if isinstance(sent, list) and isinstance(stored, list) and len(sent) == len(stored):
+        return [without_filled_nulls(a, b) for a, b in zip(sent, stored)]
+    return stored
+
+
 def post_content(client: Client, body: dict, hint: str):
     """Writes a playlist. Never retried: a lost reply leaves the outcome unknown."""
     try:
@@ -525,7 +542,7 @@ def verify(client: Client, sent: dict, hint: str):
     except (YotoError, OSError) as error:
         message = f"Sent the update but could not read it back: {error}\n{hint}"
         raise YotoError(message, code=3) from None
-    if differences := changed_paths(sent, stored):
+    if differences := changed_paths(sent, without_filled_nulls(sent, stored)):
         listed = "\n".join(f"  {path}" for path in differences)
         message = f"The stored playlist differs from what was sent:\n{listed}\n{hint}"
         raise YotoError(message, code=3)

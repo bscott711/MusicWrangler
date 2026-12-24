@@ -1619,3 +1619,26 @@ def test_add_position_out_of_range(yoto, run, login, card, song, position):
     assert code == 2 and "from 1 to 3" in output
     assert yoto.methods() == {"GET"}
     assert not backups()
+
+
+def test_fields_yoto_fills_with_null_are_not_differences():
+    sent = {"chapters": [{"title": "A", "tracks": [{"title": "A"}]}]}
+    stored = {
+        "chapters": [
+            {"title": "A", "ambient": None, "tracks": [{"title": "A", "ambient": None}]}
+        ],
+        "availableFrom": None,
+    }
+    assert yoto_sync.without_filled_nulls(sent, stored) == sent
+
+
+def test_real_differences_survive_the_null_filter():
+    sent = {"title": "A", "icon": None, "tracks": [{"title": "A"}]}
+    stored = {"title": "B", "icon": "x", "extra": 1, "tracks": []}
+    cleaned = yoto_sync.without_filled_nulls(sent, stored)
+    assert yoto_sync.changed_paths(sent, cleaned) == [
+        "extra",
+        "icon",
+        "title",
+        "tracks",
+    ]
