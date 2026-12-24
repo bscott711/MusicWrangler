@@ -51,6 +51,7 @@ Homepage = "https://github.com/your-username/music-wrangler" # Replace with your
 process-music = "process_music:main"
 flatten-directory = "flatten_directory:main"
 censor-track = "censor_track:main"
+yoto-sync = "yoto_sync:main"
 
 # Optional: Configuration for the Ruff linter
 # This helps maintain code quality and style.

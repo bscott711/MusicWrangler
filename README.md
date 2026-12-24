@@ -14,11 +14,12 @@ A collection of Python scripts to automate the process of finding, downloading, 
 
 ## **Workflow Overview**
 
-This project consists of three scripts that work together:
+This project consists of four scripts that work together:
 
 1. process\_music.py: The main script that handles finding, downloading, and converting the music.  
 2. flatten\_directory.py: A utility script to reorganize the output for simple MP3 players.  
-3. censor\_track.py: Makes clean edits of tracks with explicit lyrics (also built into process\_music.py via `--censor`).
+3. censor\_track.py: Makes clean edits of tracks with explicit lyrics (also built into process\_music.py via `--censor`).  
+4. yoto\_sync.py: Puts folders of songs and their icons onto [Yoto cards](#yoto-cards).
 
 \[song\_list.txt\] \--\> \[process\_music.py\] \--\> \[Nested Music Folder\] \--\> \[flatten\_directory.py\] \--\> \[Flat Music Folder\]
 
@@ -139,6 +140,44 @@ With `process-music --censor`, censoring runs between downloading and converting
 * It works from the lyrics, so explicit words missing from Apple's lyrics (like ad-libs) aren't caught.
 * On live recordings, crowd voices under the word are removed along with the singer's.
 * Separation isn't perfect; give each clean edit a quick listen at the times it prints.
+
+## **Yoto cards**
+
+`yoto-sync` sets the icon of every track on a Yoto Make Your Own (MYO) playlist, and can upload a whole folder as a playlist, using Yoto's developer API. It reads a staged folder of `NN Name.mp3` files (or m4a, flac, wav, aac, ogg, opus, aiff), numbered from 1, with 16x16 `NN Name.png` icons of the same names in a `<folder> Icons` folder beside it. `upload` needs `ffprobe` (part of FFmpeg).
+
+#### **Setup**
+
+At [dashboard.yoto.dev](https://dashboard.yoto.dev/), create a **public** client with the callback URL `http://127.0.0.1:8787/callback`. Then log in once; your browser opens so you can approve access (the script never sees your password):  
+uv run yoto-sync login \--client-id YOUR\_CLIENT\_ID
+
+#### **Commands:**
+
+Example 1: Find a Playlist's ID  
+uv run yoto-sync list
+
+Example 2: Set the Icons of an Existing Playlist  
+Preview first: it shows which icon goes on which track and changes nothing. Then run it for real. Track titles must match the icon names; `--allow-mismatch` matches by position instead.  
+uv run yoto-sync icons "Music/Yoto/Card 1 \- Fun Mix" \--card-id abc12 \--dry-run  
+uv run yoto-sync icons "Music/Yoto/Card 1 \- Fun Mix" \--card-id abc12
+
+Example 3: Upload a Folder as a Playlist  
+Creates a playlist, or updates the one this folder was last uploaded to. `--card-id` picks another playlist to update, which is remembered for the folder once the upload succeeds. The title is the album tag shared by all tracks, or else the folder name without `Card N - `; override it with `--title`. Yoto's limits (100 tracks, 100 MB and 60 minutes per track, 500 MB and 5 hours per card) are checked before anything is uploaded. Tracks that are on the playlist but not in the folder are only removed with `--replace`. With `--no-icons`, no icons are uploaded and the tracks already on the playlist keep theirs (matched by audio, else by title). Updating a playlist rebuilds its tracks, one per chapter, so special per-track settings are not kept (`icons` leaves everything else alone).  
+uv run yoto-sync upload "Music/Yoto/Card 1 \- Fun Mix" \--dry-run  
+uv run yoto-sync upload "Music/Yoto/Card 1 \- Fun Mix"
+
+Your Yoto player picks up changes when it is online (leave it charging, online and idle).
+
+#### **Files and Undo**
+
+Everything is kept in `~/.config/music-wrangler/` (or `$YOTO_SYNC_CONFIG_DIR`): the client ID and login tokens in `yoto.json` (keep it private), a record of what was already uploaded in `yoto-cache.json`, and a copy of each playlist as it was before every change in `yoto-backups/`. To undo a change, post its backup again:  
+uv run yoto-sync restore \~/.config/music-wrangler/yoto-backups/BACKUP.json
+
+#### **Exit Codes**
+
+* 0: success.
+* 1: error; the playlist was not written.
+* 2: usage error, such as a missing client ID.
+* 3: a change was sent but couldn't be verified. Check the playlist; the message names the backup to restore.
 
 ## **License**
 
