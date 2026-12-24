@@ -536,6 +536,7 @@ def test_icons_change_only_the_icon_fields(yoto, run, login, card, stage):
     code, output = run("icons", folder, "--card-id", "abc12")
 
     assert code == 0, output
+    assert "order differs" not in output
     (post,) = yoto.sent("POST", "/content")
     assert post.json == expected_with_icons(original)
     assert post.params is None
@@ -603,6 +604,115 @@ def test_allow_mismatch_goes_by_position(yoto, run, login, card, stage):
     assert first["display"] == {"icon16x16": icon_id("Uno")}
     assert first["tracks"][1]["display"]["icon16x16"] == icon_id("Dos")
     assert second == fixture_card()["content"]["chapters"][1]
+
+
+def with_track_icons(card: dict, *markers: str) -> dict:
+    """A hand_made_card with the icon of `markers` on each track and its chapter."""
+    expected = copy.deepcopy(card)
+    for chapter, marker in zip(expected["content"]["chapters"], markers):
+        chapter["display"] = {"icon16x16": icon_id(marker)}
+        chapter["tracks"][0]["display"] = {"icon16x16": icon_id(marker)}
+    return expected
+
+
+@pytest.mark.parametrize(
+    "titles",
+    [
+        ("03 Marvel's Friends", "01 The Fox (Say?)", "02 Don't Worry, Be Happy"),
+        ("Marvel's Friends", "The Fox (Say?)", "Don't Worry, Be Happy"),
+        ("17 marvels friends", "The Fox -Say-", "1 Don't Worry Be Happy"),
+    ],
+)
+def test_scrambled_order_is_matched_by_title(yoto, run, login, stage, titles):
+    folder = stage("The Fox (Say-)", "Don't Worry, Be Happy", "Marvel's Friends")
+    yoto.cards["abc12"] = hand_made_card(*titles)
+
+    code, output = run("icons", folder, "--card-id", "abc12")
+
+    assert code == 0, output
+    assert "order differs" in output and "Mismatch" not in output
+    (post,) = yoto.sent("POST", "/content")
+    assert post.json == with_track_icons(
+        hand_made_card(*titles),
+        "Marvel's Friends",
+        "The Fox (Say-)",
+        "Don't Worry, Be Happy",
+    )
+
+
+def test_an_exact_title_settles_a_leading_number(yoto, run, login, stage):
+    yoto.cards["abc12"] = hand_made_card("Rings", "7 Rings")
+
+    code, output = run("icons", stage("7 Rings", "Rings"), "--card-id", "abc12")
+
+    assert code == 0, output
+    (post,) = yoto.sent("POST", "/content")
+    assert post.json == with_track_icons(
+        hand_made_card("Rings", "7 Rings"), "Rings", "7 Rings"
+    )
+
+
+def test_scrambled_dry_run_only_reads(yoto, run, login, stage):
+    yoto.cards["abc12"] = hand_made_card("02 Two", "01 One")
+
+    code, output = run("icons", stage("One", "Two"), "--card-id", "abc12", "--dry-run")
+
+    assert code == 0, output
+    assert "order differs" in output and "POST /content" in output
+    assert "  1  02 Two  <-  02 Two.png" in output
+    assert "  2  01 One  <-  01 One.png" in output
+    assert yoto.methods() == {"GET"}
+    assert not config_file("yoto-cache.json").exists() and not backups()
+
+
+@pytest.mark.parametrize(
+    "existing, staged",
+    [
+        (("Two", "Other"), ("One", "Two")),  # a track without an icon
+        (("Two", "Two"), ("One", "Two")),  # two tracks for one icon
+        (("Other", "Same", "Same"), ("Same", "Same", "Other")),  # duplicates
+        (("02 Same", "01 Same"), ("Same", "Same")),
+        (("Two", "One"), ("One", "Two", "Three")),  # counts differ
+    ],
+)
+def test_no_full_title_pairing_writes_nothing(
+    yoto, run, login, stage, existing, staged
+):
+    yoto.cards["abc12"] = hand_made_card(*existing)
+
+    code, output = run("icons", stage(*staged), "--card-id", "abc12")
+
+    assert code == 1, output
+    assert "Mismatch" in output and "no title match" in output
+    assert "order differs" not in output
+    assert yoto.methods() == {"GET"}
+    assert not backups()
+
+
+def test_duplicate_titles_in_folder_order_go_by_position(yoto, run, login, stage):
+    folder = stage("Same", "Same", "Other")
+    (folder.parent / f"{folder.name} Icons" / "02 Same.png").write_bytes(png("2nd"))
+    yoto.cards["abc12"] = hand_made_card("Same", "Same", "Other")
+
+    code, output = run("icons", folder, "--card-id", "abc12")
+
+    assert code == 0, output
+    (post,) = yoto.sent("POST", "/content")
+    assert post.json == with_track_icons(
+        hand_made_card("Same", "Same", "Other"), "Same", "2nd", "Other"
+    )
+
+
+def test_allow_mismatch_ignores_a_partial_title_match(yoto, run, login, stage):
+    yoto.cards["abc12"] = hand_made_card("Two", "Other")
+
+    code, output = run(
+        "icons", stage("One", "Two"), "--card-id", "abc12", "--allow-mismatch"
+    )
+
+    assert code == 0 and "Mismatch" in output
+    (post,) = yoto.sent("POST", "/content")
+    assert post.json == with_track_icons(hand_made_card("Two", "Other"), "One", "Two")
 
 
 def test_titles_are_compared_loosely():
