@@ -715,6 +715,120 @@ def test_allow_mismatch_ignores_a_partial_title_match(yoto, run, login, stage):
     assert post.json == with_track_icons(hand_made_card("Two", "Other"), "One", "Two")
 
 
+NUMBERED = ("03 Marvel's Friends", "01 The Fox (Say?)", "02 Don't Worry, Be Happy")
+SONGS = ("Marvel's Friends", "The Fox (Say-)", "Don't Worry, Be Happy")
+STAGED = ("The Fox (Say-)", "Don't Worry, Be Happy", "Marvel's Friends")
+
+
+def test_titles_are_kept_without_strip_numbers(yoto, run, login, stage):
+    yoto.cards["abc12"] = hand_made_card(*NUMBERED)
+
+    code, output = run("icons", stage(*STAGED), "--card-id", "abc12")
+
+    assert code == 0 and "->" not in output
+    changed = yoto_sync.diff_paths(hand_made_card(*NUMBERED), yoto.cards["abc12"])
+    assert not [path for path in changed if path.endswith(".title")]
+
+
+def test_strip_numbers_changes_only_icons_and_titles(yoto, run, login, stage):
+    folder = stage(*STAGED)
+    yoto.cards["abc12"] = hand_made_card(*NUMBERED)
+
+    code, output = run("icons", folder, "--card-id", "abc12", "--strip-numbers")
+
+    assert code == 0, output
+    assert f"  1  {NUMBERED[0]}  ->  {SONGS[0]}  <-  03 {SONGS[0]}.png" in output
+    (post,) = yoto.sent("POST", "/content")
+    assert post.json == with_track_icons(hand_made_card(*SONGS), *SONGS)
+    fields = ["display.icon16x16", "title"]
+    fields += [f"tracks[0].{field}" for field in fields]
+    assert set(yoto_sync.diff_paths(hand_made_card(*NUMBERED), post.json)) == {
+        f"content.chapters[{i}].{field}" for i in range(3) for field in fields
+    }
+
+    yoto.calls.clear()
+    code, output = run("icons", folder, "--card-id", "abc12", "--strip-numbers")
+    assert code == 0 and "Nothing would change" in output and "->" not in output
+    assert "Mismatch" not in output
+    assert yoto.methods() == {"GET"} and len(backups()) == 1
+
+
+def test_strip_numbers_dry_run(yoto, run, login, stage):
+    folder = stage(*STAGED)
+    yoto.cards["abc12"] = hand_made_card(*NUMBERED)
+    command = ("icons", folder, "--card-id", "abc12", "--strip-numbers")
+
+    code, output = run(*command, "--dry-run")
+    assert code == 0 and "POST /content" in output
+    for old, new in zip(NUMBERED, SONGS):
+        assert f"{old}  ->  {new}  <-" in output
+    assert yoto.methods() == {"GET"} and not backups()
+
+    # With the icons already set, the titles alone still need the write.
+    assert run("icons", folder, "--card-id", "abc12")[0] == 0
+    yoto.calls.clear()
+    code, output = run(*command, "--dry-run")
+    assert code == 0 and "[cached]" in output and "POST /content" in output
+    assert yoto.methods() == {"GET"}
+    assert run(*command)[0] == 0
+    stored = yoto.cards["abc12"]["content"]
+    assert stored == with_track_icons(hand_made_card(*SONGS), *SONGS)["content"]
+
+    yoto.calls.clear()
+    code, output = run(*command, "--dry-run")
+    assert code == 0 and "nothing would change" in output
+    assert "POST /content" not in output and yoto.methods() == {"GET"}
+
+
+@pytest.mark.parametrize(
+    "chapter_title, expected_title",
+    [("Side A", "Side A"), ("02 Two", "Two"), ("One", "One")],
+)
+def test_strip_numbers_in_a_chapter_of_several_tracks(
+    yoto, run, login, card, stage, chapter_title, expected_title
+):
+    card["content"]["chapters"][0]["title"] = chapter_title
+    original = copy.deepcopy(card)
+    folder = stage("One", "Two", "Three")
+
+    code, output = run("icons", folder, "--card-id", "abc12", "--strip-numbers")
+
+    assert code == 0, output
+    expected = expected_with_icons(original)
+    first, second = expected["content"]["chapters"]
+    first["title"] = expected_title
+    first["tracks"][1]["title"] = "Two"
+    second["title"] = "Three"  # its only track names it
+    (post,) = yoto.sent("POST", "/content")
+    assert post.json == expected
+
+
+def test_strip_numbers_renames_only_paired_tracks(yoto, run, login, stage):
+    existing = ("01 Uno", "02 Dos", "03 Tres")
+    yoto.cards["abc12"] = hand_made_card(*existing)
+
+    code, output = run(
+        "icons",
+        stage("One", "Two"),
+        "--card-id",
+        "abc12",
+        "--allow-mismatch",
+        "--strip-numbers",
+    )
+
+    assert code == 0 and "Mismatch" in output
+    (post,) = yoto.sent("POST", "/content")
+    assert post.json == with_track_icons(
+        hand_made_card("One", "Two", "03 Tres"), "One", "Two"
+    )
+
+
+def test_an_empty_icon_title_renames_nothing():
+    icons = [yoto_sync.Icon(Path("x.png"), "", b"", "", True)]
+    card = hand_made_card("01 One")
+    assert yoto_sync.with_song_titles(card, icons) == card
+
+
 def test_titles_are_compared_loosely():
     icons = [yoto_sync.Icon(Path("x.png"), "Cafe  del-Mar!", b"", "", True)]
     assert not yoto_sync.mismatches([{"title": "01 CAFÉ DEL MAR"}], icons)
