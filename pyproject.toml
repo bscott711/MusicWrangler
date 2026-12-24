@@ -68,3 +68,12 @@ select = ["E", "W", "F", "I", "C90"]
 
 # Ignore certain rules if needed, for example:
 # ignore = ["E501"] # Uncomment to ignore "line too long" errors
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]
