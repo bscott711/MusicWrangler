@@ -37,7 +37,9 @@ import requests
 
 API = "https://api.yotoplay.com"
 AUTH = "https://login.yotoplay.com"
-SCOPE = "user:content:manage offline_access"
+SCOPE = (
+    "user:content:view user:content:manage user:icons:manage offline_access"
+)
 DASHBOARD = "https://dashboard.yoto.dev/"
 
 TIMEOUT = (10, 60)

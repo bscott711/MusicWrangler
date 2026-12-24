@@ -345,7 +345,7 @@ def test_authorize_url_uses_pkce():
     assert url.netloc == "login.yotoplay.com" and url.path == "/authorize"
     assert {k: v[0] for k, v in parse_qs(url.query).items()} == {
         "audience": "https://api.yotoplay.com",
-        "scope": "user:content:manage offline_access",
+        "scope": yoto_sync.SCOPE,
         "response_type": "code",
         "client_id": "cid",
         "redirect_uri": "http://cb",
@@ -1183,3 +1183,14 @@ def test_resumed_upload_that_is_gone_is_dropped(yoto, run, login, stage):
     code, output = run("upload", folder)
     assert code == 1 and "upload it again" in output
     assert "uploadId" not in config_file("yoto-cache.json").read_text()
+
+
+def test_login_requests_every_scope_the_commands_need():
+    # Reading a playlist needs user:content:view and uploading icons needs
+    # user:icons:manage; user:content:manage alone gets HTTP 403 on GET /content.
+    assert set(yoto_sync.SCOPE.split()) == {
+        "user:content:view",
+        "user:content:manage",
+        "user:icons:manage",
+        "offline_access",
+    }
