@@ -143,7 +143,7 @@ With `process-music --censor`, censoring runs between downloading and converting
 
 ## **Yoto cards**
 
-`yoto-sync` sets the icon of every track on a Yoto Make Your Own (MYO) playlist, can upload a whole folder as a playlist, and can add a single song to one, using Yoto's developer API. It reads a staged folder of `NN Name.mp3` files (or m4a, flac, wav, aac, ogg, opus, aiff), numbered from 1, with 16x16 `NN Name.png` icons of the same names in a `<folder> Icons` folder beside it. `upload` and `add` need `ffprobe` (part of FFmpeg).
+`yoto-sync` sets the icon of every track on a Yoto Make Your Own (MYO) playlist, can upload a whole folder as a playlist, can add a single song to one, and can renumber one's labels, using Yoto's developer API. It reads a staged folder of `NN Name.mp3` files (or m4a, flac, wav, aac, ogg, opus, aiff), numbered from 1, with 16x16 `NN Name.png` icons of the same names in a `<folder> Icons` folder beside it. `upload` and `add` need `ffprobe` (part of FFmpeg).
 
 #### **Setup**
 
@@ -168,6 +168,10 @@ uv run yoto-sync upload "Music/Yoto/Card 1 \- Fun Mix"
 Example 4: Add One Song to a Playlist  
 Adds a file as a new chapter and leaves the tracks already on the playlist, and their order, as they are (the folder need not match the playlist). The title is the file name without its leading number (`--title` overrides it); the icon is the PNG of the same name in `<folder> Icons`, or `--icon`, and without either the song gets none. It goes at the end, or before the Nth chapter with `--position N`. A title already on the playlist is refused. Preview with `--dry-run`.  
 uv run yoto-sync add "Music/Yoto/Card 2 \- Country Mix/01 Old Town Road.mp3" \--card-id abc12
+
+Example 5: Renumber a Playlist  
+Sets the number labels to 1..N in the playlist's current order (for instance after `add --position`), changing nothing else. Preview with `--dry-run`.  
+uv run yoto-sync renumber \--card-id abc12
 
 Your Yoto player picks up changes when it is online (leave it charging, online and idle).
 

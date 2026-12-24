@@ -1,7 +1,8 @@
 """
 Sets per-track icons on Yoto Make Your Own (MYO) playlists, uploads a staged
-folder ('NN Name.mp3' files, with icons in '<folder> Icons') as a playlist, and
-adds one song to a playlist without touching the tracks already on it.
+folder ('NN Name.mp3' files, with icons in '<folder> Icons') as a playlist,
+adds one song to a playlist without touching the tracks already on it, and
+renumbers a playlist's labels.
 
 A playlist is backed up before it is changed, and read back afterwards.
 
@@ -1371,7 +1372,60 @@ def cmd_add(args):
     media_ids = upload_icons(client, icons, cache)
     (upload,) = upload_audio(client, [track], cache)
     chapter = added_chapter(card, track, upload, media_ids)
-    commit(client, card, with_chapter(card, chapter, position))
+    body = with_chapter(card, chapter, position)
+    commit(client, card, body)
+    if changed_paths(body, renumbered(body)):
+        card_id = shlex.quote(card["cardId"])
+        print(
+            "The labels are no longer 1..N in order; run "
+            f"yoto-sync renumber --card-id {card_id} to renumber."
+        )
+
+
+# --- renumber ---
+
+
+def renumbered(card: dict) -> dict:
+    """A copy of the card with labels 1..N in chapter order, and nothing else.
+
+    A chapter of several tracks keeps its track labels.
+    """
+    updated = copy.deepcopy(card)
+    for number, chapter in enumerate(card_chapters(updated), 1):
+        chapter["overlayLabel"] = str(number)
+        tracks = chapter.get("tracks") or []
+        if len(tracks) == 1 and "overlayLabel" in tracks[0]:
+            tracks[0]["overlayLabel"] = str(number)
+    return updated
+
+
+def print_relabels(card: dict, updated: dict):
+    pairs = zip(card_chapters(card), card_chapters(updated))
+    for number, (old, new) in enumerate(pairs, 1):
+        if old == new:
+            continue
+        label = old.get("overlayLabel")
+        if label == new["overlayLabel"]:  # only the track's label differs
+            label = old["tracks"][0]["overlayLabel"]
+        label = "none" if label is None else label
+        print(f"{number:3}  {old.get('title')}  {label} -> {number}")
+
+
+def cmd_renumber(args):
+    client = Client()
+    card = get_card(client, args.card_id)
+    refuse_signed_urls(card)
+    updated = renumbered(card)
+    if not changed_paths(card, updated):
+        print("The labels already run 1..N; nothing would change.")
+        return
+    print_relabels(card, updated)
+    if args.dry_run:
+        path = f"/content/{card['cardId']}"
+        print("Dry run. Planned calls:")
+        print(f"  GET {path}\n  POST /content (update)\n  GET {path}")
+        return
+    commit(client, card, updated)
 
 
 # --- command line ---
@@ -1440,6 +1494,13 @@ def add_add_parser(commands):
     add.set_defaults(run=cmd_add)
 
 
+def add_renumber_parser(commands):
+    renumber = commands.add_parser("renumber", help="Number a playlist's labels 1..N.")
+    renumber.add_argument("--card-id", required=True, help="Playlist ID (see list).")
+    renumber.add_argument("--dry-run", action="store_true", help="Change nothing.")
+    renumber.set_defaults(run=cmd_renumber)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="yoto-sync",
@@ -1452,6 +1513,7 @@ def build_parser() -> argparse.ArgumentParser:
     add_icons_parser(commands)
     add_upload_parser(commands)
     add_add_parser(commands)
+    add_renumber_parser(commands)
     restore = commands.add_parser("restore", help="Put back a playlist backup.")
     restore.add_argument("backup", help="A JSON file from the backups folder.")
     restore.add_argument("--dry-run", action="store_true", help="Change nothing.")
