@@ -672,7 +672,7 @@ def test_scrambled_dry_run_only_reads(yoto, run, login, stage):
         (("Two", "Two"), ("One", "Two")),  # two tracks for one icon
         (("Other", "Same", "Same"), ("Same", "Same", "Other")),  # duplicates
         (("02 Same", "01 Same"), ("Same", "Same")),
-        (("Two", "One"), ("One", "Two", "Three")),  # counts differ
+        (("Two", "One", "Three"), ("One", "Two")),  # more tracks than icons
     ],
 )
 def test_no_full_title_pairing_writes_nothing(
@@ -1418,3 +1418,22 @@ def test_login_requests_every_scope_the_commands_need():
         "user:icons:manage",
         "offline_access",
     }
+
+
+def _icon(name):
+    title = name.split(" ", 1)[1]
+    return yoto_sync.Icon(Path(name + ".png"), title, b"", name, True)
+
+
+def test_pairing_ignores_icons_for_songs_removed_from_the_playlist(capsys):
+    icons = [_icon("01 Gone"), _icon("02 Alpha"), _icon("03 Beta")]
+    tracks = [{"title": "03 Beta"}, {"title": "02 Alpha"}]
+    paired = yoto_sync.match_icons(tracks, icons, allow=False)
+    assert [icon.title for icon in paired] == ["Beta", "Alpha"]
+    assert "01 Gone.png" in capsys.readouterr().out
+
+
+def test_pairing_still_refuses_a_track_with_no_icon():
+    icons = [_icon("01 Alpha"), _icon("02 Beta")]
+    tracks = [{"title": "01 Alpha"}, {"title": "02 Beta"}, {"title": "03 Gamma"}]
+    assert yoto_sync.pair_by_title(tracks, icons) is None
