@@ -1,6 +1,7 @@
 """
-Sets per-track icons on Yoto Make Your Own (MYO) playlists, and uploads a staged
-folder ('NN Name.mp3' files, with icons in '<folder> Icons') as a playlist.
+Sets per-track icons on Yoto Make Your Own (MYO) playlists, uploads a staged
+folder ('NN Name.mp3' files, with icons in '<folder> Icons') as a playlist, and
+adds one song to a playlist without touching the tracks already on it.
 
 A playlist is backed up before it is changed, and read back afterwards.
 
@@ -590,8 +591,12 @@ def stems(paths) -> set[str]:
     return {unicodedata.normalize("NFC", path.stem) for path in paths}
 
 
+def default_icons_dir(folder: Path) -> Path:
+    return folder.parent / f"{folder.name} Icons"
+
+
 def load_icons(folder: Path, icons_dir: str | None) -> list[Icon]:
-    default = folder.parent / f"{folder.name} Icons"
+    default = default_icons_dir(folder)
     directory = Path(icons_dir).expanduser() if icons_dir else default
     if not directory.is_dir():
         raise YotoError(f"No icons folder at '{directory}'.")
@@ -875,18 +880,20 @@ def default_title(folder: Path, tracks: list[Track]) -> str:
     return re.sub(r"^Card \d+ - ", "", folder.name)
 
 
-def limit_violations(tracks: list[Track], title: str) -> list[str]:
+def limit_violations(tracks, title: str, on_card=(0, 0, 0)) -> list[str]:
+    """`on_card` is (tracks, bytes, seconds) of what the playlist already holds."""
+    count, size, seconds = on_card
     found = []
-    if len(tracks) > MAX_TRACKS:
-        found.append(f"{len(tracks)} tracks; the limit is {MAX_TRACKS}")
+    if count + len(tracks) > MAX_TRACKS:
+        found.append(f"{count + len(tracks)} tracks; the limit is {MAX_TRACKS}")
     for track in tracks:
         if track.size > MAX_TRACK_BYTES:
             found.append(f"'{track.path.name}' is over 100 MB")
         if track.duration > MAX_TRACK_SECONDS:
             found.append(f"'{track.path.name}' is over 60 minutes")
-    if sum(track.size for track in tracks) > MAX_CARD_BYTES:
+    if size + sum(track.size for track in tracks) > MAX_CARD_BYTES:
         found.append("the tracks total over 500 MB")
-    if sum(track.duration for track in tracks) > MAX_CARD_SECONDS:
+    if seconds + sum(track.duration for track in tracks) > MAX_CARD_SECONDS:
         found.append("the tracks total over 5 hours")
     if not 1 <= len(title) <= MAX_TITLE:
         found.append(f"the title must have 1 to {MAX_TITLE} characters")
@@ -1108,17 +1115,23 @@ def media_totals(chapters: list[dict]) -> dict:
     return {key: sum(t[key] for t in tracks) for key in ("duration", "fileSize")}
 
 
+def set_totals(body: dict, totals: dict) -> dict:
+    """Records media totals on the body; returns its 'media' metadata."""
+    metadata = dict(body.get("metadata") or {})
+    media = {**(metadata.get("media") or {}), **totals}
+    if "readableFileSize" in media:
+        media["readableFileSize"] = round(media["fileSize"] / 10**6, 1)
+    body["metadata"] = {**metadata, "media": media}
+    return media
+
+
 def update_body(card: dict, chapters: list[dict], title: str | None) -> dict:
     """The card with new chapters; every other field is kept."""
     body = copy.deepcopy(card)
     body["content"] = {**(body.get("content") or {}), "chapters": chapters}
-    metadata = dict(body.get("metadata") or {})
-    media = {**(metadata.get("media") or {}), **media_totals(chapters)}
-    if "readableFileSize" in media:
-        media["readableFileSize"] = round(media["fileSize"] / 10**6, 1)
+    media = set_totals(body, media_totals(chapters))
     if "hasStreams" in media:
         media["hasStreams"] = False
-    body["metadata"] = {**metadata, "media": media}
     if title is not None:
         body["title"] = title
     return body
@@ -1139,26 +1152,32 @@ def create_card(client: Client, title: str, chapters: list[dict]) -> str:
             raise YotoError(f"{error}\n{hint}", code=3) from None
 
 
-def plan_upload(tracks, icons, cache: Cache, card: dict | None, args):
-    entries = [cache.audio.get(file_sha256(track.path), {}) for track in tracks]
-    for position, (track, entry) in enumerate(zip(tracks, entries), 1):
-        status = "upload"
-        if "transcodedSha256" in entry:
-            status = "cached"
-        elif "uploadId" in entry:
-            status = "resume"
-        icon = ""
-        if icons:
-            chosen = icons[position - 1]
-            icon = f"  icon {icon_status(chosen, cache)}"
-        print(f"{position:3}  {track.title}  [audio {status}{icon}]")
-    print("Dry run. Planned calls:")
+def print_media_uploads(tracks, entries, icons, cache: Cache):
     print_icon_uploads(icons, cache)
     for track, entry in zip(tracks, entries):
         if not entry:
             print(f"  GET /media/transcode/audio/uploadUrl, PUT {track.path.name}")
         if "transcodedSha256" not in entry:
             print(f"  GET /media/upload/<id>/transcoded ({track.path.name})")
+
+
+def audio_status(entry: dict) -> str:
+    if "transcodedSha256" in entry:
+        return "cached"
+    return "resume" if "uploadId" in entry else "upload"
+
+
+def plan_upload(tracks, icons, cache: Cache, card: dict | None, args):
+    entries = [cache.audio.get(file_sha256(track.path), {}) for track in tracks]
+    for position, (track, entry) in enumerate(zip(tracks, entries), 1):
+        status = audio_status(entry)
+        icon = ""
+        if icons:
+            chosen = icons[position - 1]
+            icon = f"  icon {icon_status(chosen, cache)}"
+        print(f"{position:3}  {track.title}  [audio {status}{icon}]")
+    print("Dry run. Planned calls:")
+    print_media_uploads(tracks, entries, icons, cache)
     if card:
         plan_update(tracks, entries, icons, cache, card, args.title)
     else:
@@ -1213,6 +1232,129 @@ def cmd_upload(args):
         print(f"Created playlist {card_id}: {title}")
     cache.folders[str(folder)] = card_id
     cache.save()
+
+
+# --- add ---
+
+
+def file_title(path: Path) -> str:
+    """The file's name, without the 'NN ' of a staged file."""
+    match = re.fullmatch(r"(\d+) (.+)", path.stem)
+    return match[2] if match else path.stem
+
+
+def song_icon(path: Path, title: str, name: str | None) -> Icon | None:
+    """The given icon, else the one of the same name beside the staged folder."""
+    if name:
+        icon = Path(name).expanduser()
+        if not icon.is_file():
+            raise YotoError(f"No icon at '{name}'.")
+    else:
+        directory = default_icons_dir(path.parent)
+        files = visible_files(directory, {".png"}) if directory.is_dir() else []
+        icon = next((f for f in files if stems([f]) == stems([path])), None)
+    return read_icon(title, icon) if icon else None
+
+
+def card_chapters(card: dict) -> list[dict]:
+    return (card.get("content") or {}).get("chapters") or []
+
+
+def refuse_same_title(card: dict, title: str):
+    wanted = normalise(title)
+    for track in playlist_tracks(card):
+        existing = str(track.get("title") or "")
+        unnumbered = re.sub(r"^\s*\d+\s+", "", existing)
+        if wanted in (normalise(existing), normalise(unnumbered)):
+            raise YotoError(
+                f"'{existing}' is already on the playlist. Nothing was written."
+            )
+
+
+def recorded_total(card: dict, key: str):
+    """The card's total 'fileSize' or 'duration', as far as it records it."""
+    media = (card.get("metadata") or {}).get("media") or {}
+    tracks = sum(track.get(key) or 0 for track in playlist_tracks(card))
+    return max(tracks, media.get(key) or 0)
+
+
+def added_chapter(card: dict, track: Track, upload: dict, media_ids) -> dict:
+    """The chapter `upload` makes for a new track, with a key and label unused here."""
+    (chapter,) = build_chapters([track], [upload], media_ids, None)
+    chapters = card_chapters(card)
+    used = {
+        str(node.get(field))
+        for node in [*chapters, *playlist_tracks(card)]
+        for field in ("key", "overlayLabel")
+    }
+    number = next(
+        n for n in itertools.count(len(chapters) + 1) if not {str(n), f"{n:02d}"} & used
+    )
+    for node in (chapter, *chapter["tracks"]):
+        node["key"] = f"{number:02d}"
+        node["overlayLabel"] = str(number)
+    return chapter
+
+
+def with_chapter(card: dict, chapter: dict, position: int) -> dict:
+    """A copy of the card with the chapter inserted and counted in the totals."""
+    body = copy.deepcopy(card)
+    chapters = list(card_chapters(body))
+    chapters.insert(position - 1, chapter)
+    body["content"] = {**(body.get("content") or {}), "chapters": chapters}
+    added = media_totals([chapter])
+    set_totals(body, {k: recorded_total(card, k) + v for k, v in added.items()})
+    return body
+
+
+def plan_add(track: Track, icons: list[Icon], cache: Cache, card: dict):
+    entry = cache.audio.get(file_sha256(track.path), {})
+    icon = f"  icon {icon_status(icons[0], cache)}" if icons else ""
+    print(f"Audio and icon: [audio {audio_status(entry)}{icon}]")
+    print("Dry run. Planned calls:")
+    print_media_uploads([track], [entry], icons, cache)
+    path = f"/content/{card['cardId']}"
+    print(f"  GET {path}\n  POST /content (update)\n  GET {path}")
+
+
+def cmd_add(args):
+    given = Path(args.file).expanduser()
+    path = given.parent.resolve() / given.name
+    if not path.is_file() or path.suffix.lower() not in AUDIO_TYPES:
+        raise YotoError(f"'{args.file}' is not an audio file.")
+    title = file_title(path) if args.title is None else args.title
+    icon = song_icon(path, title, args.icon)
+    icons = [icon] if icon else []
+    track = probe(title, path)
+    client, cache = Client(), Cache()
+    card = get_card(client, args.card_id)
+    refuse_signed_urls(card)
+    refuse_same_title(card, title)
+    chapters = card_chapters(card)
+    end = len(chapters) + 1
+    position = end if args.position is None else args.position
+    if not 1 <= position <= end:
+        raise YotoError(f"--position must be from 1 to {end}.", code=2)
+    on_card = (
+        len(playlist_tracks(card)),
+        recorded_total(card, "fileSize"),
+        recorded_total(card, "duration"),
+    )
+    if violations := limit_violations([track], title, on_card):
+        raise YotoError("Over Yoto's limits:\n  " + "\n  ".join(violations))
+    print(f"Adding to playlist {card['cardId']}: {card.get('title')}")
+    print(f"Position {position} of {end}: {title}")
+    if icon:
+        print(f"Icon: {icon.path}")
+    else:
+        print("No icon found; the song is added without one.")
+    if args.dry_run:
+        plan_add(track, icons, cache, card)
+        return
+    media_ids = upload_icons(client, icons, cache)
+    (upload,) = upload_audio(client, [track], cache)
+    chapter = added_chapter(card, track, upload, media_ids)
+    commit(client, card, with_chapter(card, chapter, position))
 
 
 # --- command line ---
@@ -1270,6 +1412,17 @@ def add_upload_parser(commands):
     upload.set_defaults(run=cmd_upload)
 
 
+def add_add_parser(commands):
+    add = commands.add_parser("add", help="Add one song to a playlist.")
+    add.add_argument("file", help="An audio file.")
+    add.add_argument("--card-id", required=True, help="Playlist ID (see list).")
+    add.add_argument("--icon", help="16x16 PNG (default: from '<folder> Icons').")
+    add.add_argument("--title", help="Track title (default: the file name).")
+    add.add_argument("--position", type=int, help="From 1 (default: the end).")
+    add.add_argument("--dry-run", action="store_true", help="Change nothing.")
+    add.set_defaults(run=cmd_add)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="yoto-sync",
@@ -1281,6 +1434,7 @@ def build_parser() -> argparse.ArgumentParser:
     listing.set_defaults(run=cmd_list)
     add_icons_parser(commands)
     add_upload_parser(commands)
+    add_add_parser(commands)
     restore = commands.add_parser("restore", help="Put back a playlist backup.")
     restore.add_argument("backup", help="A JSON file from the backups folder.")
     restore.add_argument("--dry-run", action="store_true", help="Change nothing.")

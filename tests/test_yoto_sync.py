@@ -1437,3 +1437,185 @@ def test_pairing_still_refuses_a_track_with_no_icon():
     icons = [_icon("01 Alpha"), _icon("02 Beta")]
     tracks = [{"title": "01 Alpha"}, {"title": "02 Beta"}, {"title": "03 Gamma"}]
     assert yoto_sync.pair_by_title(tracks, icons) is None
+
+
+# --- add ---
+
+NEW = "New Song"
+
+
+@pytest.fixture
+def song(stage):
+    return stage(NEW) / f"01 {NEW}.mp3"
+
+
+def added(number: int, icon: str | None) -> dict:
+    display = {"icon16x16": icon}
+    common = {
+        "key": f"{number:02d}",
+        "title": NEW,
+        "overlayLabel": str(number),
+        "display": display,
+    }
+    track = {
+        **common,
+        "type": "audio",
+        "trackUrl": "yoto:#sha-01%20New%20Song.mp3",
+        "duration": 60,
+        "fileSize": 1000,
+        "format": "aac",
+    }
+    return {**common, "tracks": [track]}
+
+
+def assert_only_added(original: dict, body: dict, position: int) -> dict:
+    """Checks that only a chapter and the totals are new; returns the chapter."""
+    rest = copy.deepcopy(body)
+    chapter = rest["content"]["chapters"].pop(position - 1)
+    assert set(yoto_sync.diff_paths(original, rest)) <= {
+        "metadata",
+        "metadata.media.duration",
+        "metadata.media.fileSize",
+        "metadata.media.readableFileSize",
+    }
+    old, kept = original["content"]["chapters"], rest["content"]["chapters"]
+    assert json.dumps(kept) == json.dumps(old)
+    return chapter
+
+
+def test_add_at_the_end(yoto, run, login, card, song):
+    original = copy.deepcopy(card)
+
+    code, output = run("add", song, "--card-id", "abc12")
+
+    assert code == 0, output
+    (post,) = yoto.sent("POST", "/content")
+    assert assert_only_added(original, post.json, 3) == added(3, icon_id(NEW))
+    assert post.json["metadata"]["media"] == {
+        "duration": 90,
+        "fileSize": 1300,
+        "readableFileSize": 0.0,
+    }
+    assert [json.loads(path.read_text()) for path in backups()] == [original]
+    assert len(yoto.sent("PUT")) == 1
+    assert not config_file("yoto-cache.json").read_text().count(str(song.parent))
+
+
+def test_add_first_does_not_renumber(yoto, run, login, song):
+    yoto.cards["abc12"] = hand_made_card("One", "Two")
+
+    code, output = run("add", song, "--card-id", "abc12", "--position", "1")
+
+    assert code == 0, output
+    (post,) = yoto.sent("POST", "/content")
+    chapter = assert_only_added(hand_made_card("One", "Two"), post.json, 1)
+    assert chapter == added(3, icon_id(NEW))
+
+
+def test_add_picks_an_unused_key_and_label(yoto, run, login, card, song):
+    first, second = card["content"]["chapters"]
+    first["key"] = "03"
+    second["tracks"][0]["overlayLabel"] = "4"
+    original = copy.deepcopy(card)
+
+    code, output = run("add", song, "--card-id", "abc12")
+
+    assert code == 0, output
+    (post,) = yoto.sent("POST", "/content")
+    assert assert_only_added(original, post.json, 3) == added(5, icon_id(NEW))
+
+
+def test_add_without_an_icon(yoto, run, login, card, song):
+    (song.parent.parent / f"{song.parent.name} Icons" / f"01 {NEW}.png").unlink()
+
+    code, output = run("add", song, "--card-id", "abc12")
+
+    assert code == 0 and "without one" in output
+    assert not yoto.sent("POST", yoto_sync.ICON_UPLOAD)
+    (post,) = yoto.sent("POST", "/content")
+    assert post.json["content"]["chapters"][-1] == added(3, None)
+
+
+def test_add_with_a_given_icon_and_title(yoto, run, login, card, song, tmp_path):
+    other = tmp_path / "other.png"
+    other.write_bytes(png("other"))
+
+    code, output = run(
+        "add", song, "--card-id", "abc12", "--icon", other, "--title", "07 Mine"
+    )
+
+    assert code == 0, output
+    chapter = yoto.cards["abc12"]["content"]["chapters"][-1]
+    assert chapter["title"] == chapter["tracks"][0]["title"] == "07 Mine"
+    assert chapter["display"] == {"icon16x16": icon_id("other")}
+    assert chapter["tracks"][0]["display"] == {"icon16x16": icon_id("other")}
+
+
+@pytest.mark.parametrize(
+    "extra, message",
+    [(["--icon", "missing.png"], "No icon at"), ([], "32x32")],
+)
+def test_add_bad_icon_sends_nothing(yoto, run, login, card, song, extra, message):
+    icon = song.parent.parent / f"{song.parent.name} Icons" / f"01 {NEW}.png"
+    icon.write_bytes(png("x", 32))
+
+    code, output = run("add", song, "--card-id", "abc12", *extra)
+
+    assert code == 1 and message in output
+    assert not yoto.calls
+
+
+@pytest.mark.parametrize("existing", [NEW, "07 new song!", "new-song"])
+def test_add_refuses_a_title_already_there(yoto, run, login, song, existing):
+    yoto.cards["abc12"] = hand_made_card("One", existing)
+
+    code, output = run("add", song, "--card-id", "abc12")
+
+    assert code == 1 and "already on the playlist" in output
+    assert yoto.methods() == {"GET"}
+    assert not config_file("yoto-cache.json").exists() and not backups()
+
+
+def test_add_dry_run_only_reads(yoto, run, login, card, song):
+    code, output = run(
+        "add", song, "--card-id", "abc12", "--position", "2", "--dry-run"
+    )
+
+    assert code == 0, output
+    assert f"Position 2 of 3: {NEW}" in output and f"01 {NEW}.png" in output
+    assert f"PUT 01 {NEW}.mp3" in output and "POST /content" in output
+    assert f"POST {yoto_sync.ICON_UPLOAD}" in output
+    assert yoto.methods() == {"GET"}
+    assert not config_file("yoto-cache.json").exists() and not backups()
+
+
+@pytest.mark.parametrize(
+    "tracks, media, seconds, message",
+    [
+        (100, {}, 60, "101 tracks"),
+        (1, {"fileSize": 500 * 10**6}, 60, "over 500 MB"),
+        (1, {"duration": 5 * 60 * 60}, 60, "over 5 hours"),
+        (1, {}, 3601, "over 60 minutes"),
+    ],
+)
+def test_add_over_a_limit_writes_nothing(
+    yoto, run, login, song, tracks, media, seconds, message
+):
+    yoto.cards["abc12"] = hand_made_card(*map(str, range(tracks)))
+    yoto.cards["abc12"]["metadata"]["media"].update(media)
+    yoto.durations = {f"01 {NEW}.mp3": seconds}
+
+    code, output = run("add", song, "--card-id", "abc12")
+
+    assert code == 1 and message in output
+    assert yoto.methods() == {"GET"}
+    assert not config_file("yoto-cache.json").exists() and not backups()
+
+
+@pytest.mark.parametrize("position", ["0", "-1", "4"])
+def test_add_position_out_of_range(yoto, run, login, card, song, position):
+    code, output = run("add", song, "--card-id", "abc12", "--position", position)
+
+    assert code == 2 and "from 1 to 3" in output
+    assert yoto.methods() == {"GET"}
+    assert not backups()

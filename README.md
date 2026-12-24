@@ -143,7 +143,7 @@ With `process-music --censor`, censoring runs between downloading and converting
 
 ## **Yoto cards**
 
-`yoto-sync` sets the icon of every track on a Yoto Make Your Own (MYO) playlist, and can upload a whole folder as a playlist, using Yoto's developer API. It reads a staged folder of `NN Name.mp3` files (or m4a, flac, wav, aac, ogg, opus, aiff), numbered from 1, with 16x16 `NN Name.png` icons of the same names in a `<folder> Icons` folder beside it. `upload` needs `ffprobe` (part of FFmpeg).
+`yoto-sync` sets the icon of every track on a Yoto Make Your Own (MYO) playlist, can upload a whole folder as a playlist, and can add a single song to one, using Yoto's developer API. It reads a staged folder of `NN Name.mp3` files (or m4a, flac, wav, aac, ogg, opus, aiff), numbered from 1, with 16x16 `NN Name.png` icons of the same names in a `<folder> Icons` folder beside it. `upload` and `add` need `ffprobe` (part of FFmpeg).
 
 #### **Setup**
 
@@ -164,6 +164,10 @@ Example 3: Upload a Folder as a Playlist
 Creates a playlist, or updates the one this folder was last uploaded to. `--card-id` picks another playlist to update, which is remembered for the folder once the upload succeeds. The title is the album tag shared by all tracks, or else the folder name without `Card N - `; override it with `--title`. Yoto's limits (100 tracks, 100 MB and 60 minutes per track, 500 MB and 5 hours per card) are checked before anything is uploaded. Tracks that are on the playlist but not in the folder are only removed with `--replace`. With `--no-icons`, no icons are uploaded and the tracks already on the playlist keep theirs (matched by audio, else by title). Updating a playlist rebuilds its tracks, one per chapter, so special per-track settings are not kept (`icons` leaves everything else alone).  
 uv run yoto-sync upload "Music/Yoto/Card 1 \- Fun Mix" \--dry-run  
 uv run yoto-sync upload "Music/Yoto/Card 1 \- Fun Mix"
+
+Example 4: Add One Song to a Playlist  
+Adds a file as a new chapter and leaves the tracks already on the playlist, and their order, as they are (the folder need not match the playlist). The title is the file name without its leading number (`--title` overrides it); the icon is the PNG of the same name in `<folder> Icons`, or `--icon`, and without either the song gets none. It goes at the end, or before the Nth chapter with `--position N`. A title already on the playlist is refused. Preview with `--dry-run`.  
+uv run yoto-sync add "Music/Yoto/Card 2 \- Country Mix/01 Old Town Road.mp3" \--card-id abc12
 
 Your Yoto player picks up changes when it is online (leave it charging, online and idle).
 
