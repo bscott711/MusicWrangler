@@ -78,6 +78,15 @@ Example 6: Clean Versions, Censoring Any Song Without One
 Like Example 5, but songs with no clean edition are downloaded explicit and then given a clean edit (see [Clean Edits](#clean-edits) below). Clean edits are saved as `<name> (Clean Edit).mp3`.  
 uv run process-music \--list-file song\_list.txt \-o ./MyMusic \-f mp3 \--cleanup \--clean \--censor
 
+#### **Summary and Exit Codes**
+
+Each run ends with a final summary that lists any tracks that didn't complete. With `--censor`, a track that can't be censored counts as not completed. The exit code tells scripts how the run went:
+
+* 0: every track completed.
+* 1: the run crashed.
+* 2: usage error, such as a missing list file.
+* 3: the run finished, but some tracks are incomplete (see the final summary).
+
 ### **2\. The Utility Script: flatten\_directory.py**
 
 Use this script *after* process\_music.py to reorganize your library into a single folder.

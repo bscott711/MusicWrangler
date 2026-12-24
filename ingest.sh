@@ -59,7 +59,17 @@ echo "=== 2/5: downloading + converting ==="
 # anymore, silently reconverts it, and re-adds the same track to the
 # library again (confirmed happening for real, resurrecting an already
 # deleted mismatched-artist track on an unrelated run).
-~/.local/bin/uv run process-music --list-file "$LIST_FILE" -o "$STAGING_DIR" -f "$FORMAT" --cleanup
+# process-music exits 3 when the run finished but some tracks are incomplete.
+# Letting set -e abort on that would keep the good tracks out of the library and
+# leave the queue stuck, so carry on and report it at the end. Any other failure
+# stops here with the queue untouched.
+STATUS=0
+~/.local/bin/uv run process-music --list-file "$LIST_FILE" -o "$STAGING_DIR" -f "$FORMAT" --cleanup || STATUS=$?
+if [ "$STATUS" -eq 3 ]; then
+  echo "WARNING: some requested tracks are incomplete (see the summary above); continuing with the rest." >&2
+elif [ "$STATUS" -ne 0 ]; then
+  exit "$STATUS"
+fi
 
 echo "=== 3/5: flattening into Downbeat's library ==="
 # ttml alongside the audio format: gamdl (via process-music, --synced-lyrics-format
@@ -116,4 +126,8 @@ import('./server/db/connection.js').then(({ db }) => {
 ")
 
 rm -f "$LIST_FILE"
+if [ "$STATUS" -eq 3 ]; then
+  echo "Done, but some requested tracks were not added; they are listed under step 2 above." >&2
+  exit 3
+fi
 echo "Done."
