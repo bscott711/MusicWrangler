@@ -1621,6 +1621,96 @@ def test_add_position_out_of_range(yoto, run, login, card, song, position):
     assert not backups()
 
 
+@pytest.mark.parametrize("position, hint", [("1", True), ("3", False)])
+def test_add_hints_at_renumbering_only_when_needed(
+    yoto, run, login, song, position, hint
+):
+    yoto.cards["abc12"] = yoto_sync.renumbered(hand_made_card("One", "Two"))
+
+    code, output = run("add", song, "--card-id", "abc12", "--position", position)
+
+    assert code == 0, output
+    assert ("yoto-sync renumber --card-id abc12" in output) is hint
+
+
+# --- renumber ---
+
+
+def labelled_card() -> dict:
+    """A hand-made playlist of 42 songs after one was added at the front."""
+    card = hand_made_card(*(f"Song {n}" for n in range(43)))
+    first, *rest = card["content"]["chapters"]
+    first["key"] = first["overlayLabel"] = first["tracks"][0]["key"] = "43"
+    first["tracks"][0]["overlayLabel"] = "43"
+    for number, chapter in enumerate(rest, 1):
+        chapter["key"] = f"{number:03d}"
+        chapter["overlayLabel"] = chapter["tracks"][0]["overlayLabel"] = str(number)
+    return card
+
+
+def labels(card: dict) -> list[tuple]:
+    return [
+        (c.get("overlayLabel"), [t.get("overlayLabel") for t in c["tracks"]])
+        for c in card["content"]["chapters"]
+    ]
+
+
+def test_renumber_changes_only_labels(yoto, run, login):
+    yoto.cards["abc12"] = labelled_card()
+
+    code, output = run("renumber", "--card-id", "abc12")
+
+    assert code == 0, output
+    assert "  1  Song 0  43 -> 1\n" in output
+    assert " 43  Song 42  42 -> 43\n" in output
+    (post,) = yoto.sent("POST", "/content")
+    assert labels(post.json) == [(str(n), [str(n)]) for n in range(1, 44)]
+    paths = yoto_sync.diff_paths(labelled_card(), post.json)
+    assert len(paths) == 86
+    assert all(path.endswith(".overlayLabel") for path in paths)
+    assert [json.loads(path.read_text()) for path in backups()] == [labelled_card()]
+
+
+def test_renumber_when_already_numbered_posts_nothing(yoto, run, login):
+    yoto.cards["abc12"] = yoto_sync.renumbered(labelled_card())
+
+    code, output = run("renumber", "--card-id", "abc12")
+
+    assert code == 0 and "nothing would change" in output
+    assert yoto.methods() == {"GET"}
+    assert not backups()
+
+
+def test_renumber_dry_run_only_reads(yoto, run, login):
+    yoto.cards["abc12"] = labelled_card()
+
+    code, output = run("renumber", "--card-id", "abc12", "--dry-run")
+
+    assert code == 0, output
+    assert "  1  Song 0  43 -> 1\n" in output and "POST /content" in output
+    assert yoto.methods() == {"GET"}
+    assert not backups()
+
+
+def test_renumber_leaves_labels_of_several_tracks(yoto, run, login, card):
+    first, second = card["content"]["chapters"]
+    first["overlayLabel"] = "9"
+    for number, track in enumerate(first["tracks"], 7):
+        track["overlayLabel"] = str(number)
+    original = copy.deepcopy(card)
+
+    code, output = run("renumber", "--card-id", "abc12")
+
+    assert code == 0, output
+    (post,) = yoto.sent("POST", "/content")
+    # The second chapter's track has no label, and doesn't get one.
+    assert labels(post.json) == [("1", ["7", "8"]), ("2", [None])]
+    assert yoto_sync.diff_paths(original, post.json) == [
+        "content.chapters[0].overlayLabel",
+        "content.chapters[1].overlayLabel",
+    ]
+
+
 def test_fields_yoto_fills_with_null_are_not_differences():
     sent = {"chapters": [{"title": "A", "tracks": [{"title": "A"}]}]}
     stored = {
