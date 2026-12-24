@@ -676,6 +676,37 @@ def mismatches(tracks: list[dict], icons: list[Icon]) -> list[str]:
     return problems
 
 
+def title_matches(title: str, icon: Icon) -> bool:
+    """Whether a playlist title names this icon, wherever either one comes."""
+    name = normalise(icon.title)
+    if normalise(title) in (name, normalise(icon.path.stem)):
+        return True
+    match = re.match(r"\s*\d+\s+(.*)", title)
+    return bool(match) and normalise(match[1]) == name
+
+
+def pair_by_title(tracks: list[dict], icons: list[Icon]) -> list[Icon] | None:
+    """The icons in playlist order, if the titles pair them in exactly one way."""
+    if len(tracks) != len(icons):
+        return None
+    titles = [str(track.get("title") or "") for track in tracks]
+    candidates = [
+        {index for index, icon in enumerate(icons) if title_matches(title, icon)}
+        for title in titles
+    ]
+    pairs = {}
+    # A single way to pair them always leaves some track with one icon to take.
+    while len(pairs) < len(tracks):
+        taken = set(pairs.values())
+        for track, options in enumerate(candidates):
+            if track not in pairs and len(options - taken) == 1:
+                pairs[track] = min(options - taken)
+                break
+        else:
+            return None
+    return [icons[pairs[track]] for track in range(len(tracks))]
+
+
 def set_icon(node: dict, media_id: str):
     node["display"] = {**(node.get("display") or {}), "icon16x16": f"yoto:#{media_id}"}
 
@@ -694,15 +725,24 @@ def with_icons(card: dict, media_ids: list[str]) -> dict:
     return updated
 
 
-def check_matches(tracks: list[dict], icons: list[Icon], allow: bool):
+def match_icons(tracks: list[dict], icons: list[Icon], allow: bool) -> list[Icon]:
+    """The icon for each playlist track: by title, else by position."""
+    if paired := pair_by_title(tracks, icons):
+        if paired != icons:
+            print(
+                "Note: the playlist's track order differs from the folder; icons "
+                "were matched by title (the order on the card is not changed)."
+            )
+        return paired
     problems = mismatches(tracks, icons)
     for problem in problems:
         print(f"Mismatch: {problem}")
     if problems and not allow:
         raise YotoError(
-            "The playlist and the icons don't match; nothing was written. "
+            "The playlist and the icons have no title match; nothing was written. "
             "Use --allow-mismatch to match by position."
         )
+    return icons[: len(tracks)]
 
 
 def plan_icons(card: dict, icons: list[Icon], cache: Cache):
@@ -725,8 +765,7 @@ def cmd_icons(args):
     card = get_card(client, args.card_id)
     refuse_signed_urls(card)
     tracks = playlist_tracks(card)
-    check_matches(tracks, icons, args.allow_mismatch)
-    used = icons[: len(tracks)]
+    used = match_icons(tracks, icons, args.allow_mismatch)
     for position, (track, icon) in enumerate(zip(tracks, used), 1):
         status = icon_status(icon, cache)
         print(f"{position:3}  {track.get('title')}  <-  {icon.path.name}  [{status}]")
@@ -1163,7 +1202,7 @@ def add_icons_parser(commands):
     icons.add_argument(
         "--allow-mismatch",
         action="store_true",
-        help="Match by position even if titles or counts differ.",
+        help="If there is no title match, match by position.",
     )
     icons.add_argument("--dry-run", action="store_true", help="Change nothing.")
     icons.set_defaults(run=cmd_icons)

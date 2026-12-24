@@ -156,7 +156,7 @@ Example 1: Find a Playlist's ID
 uv run yoto-sync list
 
 Example 2: Set the Icons of an Existing Playlist  
-Preview first: it shows which icon goes on which track and changes nothing. Then run it for real. Track titles must match the icon names; `--allow-mismatch` matches by position instead.  
+Preview first: it shows which icon goes on which track and changes nothing. Then run it for real. Icons are matched to tracks by title, so the playlist may be in another order than the folder (the order on the card is not changed). Each title must be an icon's name, with or without a leading track number. If the titles don't pair every track with one icon, nothing is written; `--allow-mismatch` then matches by position instead.  
 uv run yoto-sync icons "Music/Yoto/Card 1 \- Fun Mix" \--card-id abc12 \--dry-run  
 uv run yoto-sync icons "Music/Yoto/Card 1 \- Fun Mix" \--card-id abc12
 
