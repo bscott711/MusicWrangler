@@ -725,6 +725,31 @@ def with_icons(card: dict, media_ids: list[str]) -> dict:
     return updated
 
 
+def with_song_titles(card: dict, icons: list[Icon]) -> dict:
+    """A copy of the card with paired tracks, and their chapters, titled by song."""
+    updated = copy.deepcopy(card)
+    remaining = iter(icons)
+    for chapter in (updated.get("content") or {}).get("chapters") or []:
+        tracks = chapter.get("tracks") or []
+        renamed = []  # (old title, new title)
+        for track, icon in zip(tracks, remaining):
+            if icon.title:
+                renamed.append((track.get("title"), icon.title))
+                track["title"] = icon.title
+        if len(tracks) == 1 and renamed:
+            chapter["title"] = renamed[0][1]
+        elif title := chapter.get("title"):
+            # A chapter of several tracks has its own name, unless it is a track's.
+            chapter["title"] = next((n for old, n in renamed if old == title), title)
+    return updated
+
+
+def icon_update(card: dict, icons, media_ids, strip_numbers: bool) -> dict:
+    """What `icons` posts back: new icons and, if asked, titles without numbers."""
+    updated = with_icons(card, media_ids)
+    return with_song_titles(updated, icons) if strip_numbers else updated
+
+
 def match_icons(tracks: list[dict], icons: list[Icon], allow: bool) -> list[Icon]:
     """The icon for each playlist track: by title, else by position."""
     if paired := pair_by_title(tracks, icons):
@@ -745,11 +770,12 @@ def match_icons(tracks: list[dict], icons: list[Icon], allow: bool) -> list[Icon
     return icons[: len(tracks)]
 
 
-def plan_icons(card: dict, icons: list[Icon], cache: Cache):
+def plan_icons(card: dict, icons: list[Icon], cache: Cache, strip_numbers: bool):
     print("Dry run. Planned calls:")
     cached = all(icon.sha in cache.icons for icon in icons)
     if cached:
-        updated = with_icons(card, [cache.icons[icon.sha] for icon in icons])
+        media_ids = [cache.icons[icon.sha] for icon in icons]
+        updated = icon_update(card, icons, media_ids, strip_numbers)
         if not changed_paths(card, updated):
             print("  none: nothing would change")
             return
@@ -768,12 +794,15 @@ def cmd_icons(args):
     used = match_icons(tracks, icons, args.allow_mismatch)
     for position, (track, icon) in enumerate(zip(tracks, used), 1):
         status = icon_status(icon, cache)
-        print(f"{position:3}  {track.get('title')}  <-  {icon.path.name}  [{status}]")
+        title = track.get("title")
+        if args.strip_numbers and icon.title and title != icon.title:
+            title = f"{title}  ->  {icon.title}"
+        print(f"{position:3}  {title}  <-  {icon.path.name}  [{status}]")
     if args.dry_run:
-        plan_icons(card, used, cache)
+        plan_icons(card, used, cache, args.strip_numbers)
         return
     media_ids = upload_icons(client, used, cache)
-    commit(client, card, with_icons(card, media_ids))
+    commit(client, card, icon_update(card, used, media_ids, args.strip_numbers))
 
 
 # --- restore ---
@@ -1203,6 +1232,11 @@ def add_icons_parser(commands):
         "--allow-mismatch",
         action="store_true",
         help="If there is no title match, match by position.",
+    )
+    icons.add_argument(
+        "--strip-numbers",
+        action="store_true",
+        help="Also title tracks by song name, without the leading number.",
     )
     icons.add_argument("--dry-run", action="store_true", help="Change nothing.")
     icons.set_defaults(run=cmd_icons)
