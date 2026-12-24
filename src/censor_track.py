@@ -21,6 +21,7 @@ Needs the optional dependencies: uv sync --extra censor
 import argparse
 import importlib.util
 import json
+import os
 import re
 import subprocess
 from dataclasses import dataclass, field
@@ -304,13 +305,21 @@ untouched."""
 def encode(
     audio, src: Path, dst: Path, probe: Probe, rx: re.Pattern, lossless: bool
 ) -> None:
-    """Writes `audio` to `dst`, carrying over cover art and tags from `src`."""
+    """
+    Writes `audio` to `dst`, carrying over cover art and tags from `src`. `dst` is
+    only replaced once a non-empty file has been written in full.
+    """
     import numpy as np
 
     codec = {
-        ".mp3": ["-c:a", "libmp3lame", "-q:a", "2", "-id3v2_version", "3"],
-        ".flac": ["-c:a", "flac"],
-        ".m4a": ["-c:a", "alac"] if lossless else ["-c:a", "aac", "-b:a", "256k"],
+        ".mp3": [
+            "-c:a", "libmp3lame", "-q:a", "2", "-id3v2_version", "3", "-f", "mp3",
+        ],
+        ".flac": ["-c:a", "flac", "-f", "flac"],
+        ".m4a": [
+            *(["-c:a", "alac"] if lossless else ["-c:a", "aac", "-b:a", "256k"]),
+            "-f", "ipod",
+        ],
     }.get(dst.suffix.lower())
     if codec is None:
         raise CensorError(
@@ -329,35 +338,42 @@ def encode(
         if key.startswith("lyrics"):
             tags += ["-metadata", f"{key}={censor_text(value, rx)}"]
 
-    subprocess.run(
-        [
-            "ffmpeg",
-            "-v",
-            "error",
-            "-y",
-            "-f",
-            "f32le",
-            "-ar",
-            str(SAMPLE_RATE),
-            "-ac",
-            "2",
-            "-i",
-            "pipe:0",
-            "-i",
-            str(src),
-            "-map",
-            "0:a",
-            *cover,
-            "-map_metadata",
-            "1",
-            *codec,
-            *tags,
-            str(dst),
-        ],
-        input=audio.astype(np.float32).tobytes(),
-        check=True,
-        capture_output=True,
-    )
+    part = dst.with_name(f"{dst.name}.{os.getpid()}.part")
+    try:
+        subprocess.run(
+            [
+                "ffmpeg",
+                "-v",
+                "error",
+                "-y",
+                "-f",
+                "f32le",
+                "-ar",
+                str(SAMPLE_RATE),
+                "-ac",
+                "2",
+                "-i",
+                "pipe:0",
+                "-i",
+                str(src),
+                "-map",
+                "0:a",
+                *cover,
+                "-map_metadata",
+                "1",
+                *codec,
+                *tags,
+                str(part),
+            ],
+            input=audio.astype(np.float32).tobytes(),
+            check=True,
+            capture_output=True,
+        )
+        if not (part.is_file() and part.stat().st_size):
+            raise CensorError(f"ffmpeg wrote no audio for '{dst.name}'")
+        os.replace(part, dst)
+    finally:
+        part.unlink(missing_ok=True)
 
 
 # --- Entry points ---
