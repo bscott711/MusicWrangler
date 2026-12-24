@@ -686,8 +686,12 @@ def title_matches(title: str, icon: Icon) -> bool:
 
 
 def pair_by_title(tracks: list[dict], icons: list[Icon]) -> list[Icon] | None:
-    """The icons in playlist order, if the titles pair them in exactly one way."""
-    if len(tracks) != len(icons):
+    """The icons in playlist order, if the titles pair them in exactly one way.
+
+    The folder may hold icons for songs since removed from the playlist; every
+    playlist track still needs an icon of its own.
+    """
+    if len(tracks) > len(icons):
         return None
     titles = [str(track.get("title") or "") for track in tracks]
     candidates = [
@@ -753,7 +757,13 @@ def icon_update(card: dict, icons, media_ids, strip_numbers: bool) -> dict:
 def match_icons(tracks: list[dict], icons: list[Icon], allow: bool) -> list[Icon]:
     """The icon for each playlist track: by title, else by position."""
     if paired := pair_by_title(tracks, icons):
-        if paired != icons:
+        unused = [icon.path.name for icon in icons if icon not in paired]
+        if unused:
+            print(
+                f"Note: {len(unused)} icon(s) have no track on the playlist and "
+                f"are not used: {', '.join(unused)}"
+            )
+        elif paired != icons:
             print(
                 "Note: the playlist's track order differs from the folder; icons "
                 "were matched by title (the order on the card is not changed)."
